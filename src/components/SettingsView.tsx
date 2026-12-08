@@ -48,6 +48,8 @@ function Toggle({
 
 export default function SettingsView({ android, config, onConfigChange }: Props) {
   const [smb, setSmb] = useState<SmbConfig>(config.smb);
+  const [smbStableMode, setSmbStableMode] = useState(config.smbStableMode);
+  const [smbResetBusy, setSmbResetBusy] = useState(false);
   const [password, setPassword] = useState("");
   const [galleryShare, setGalleryShare] = useState(config.galleryShare);
   const [galleryPath, setGalleryPath] = useState(config.remoteGalleryPath);
@@ -128,6 +130,7 @@ export default function SettingsView({ android, config, onConfigChange }: Props)
 
   useEffect(() => {
     setSmb(config.smb);
+    setSmbStableMode(config.smbStableMode);
     setGalleryShare(config.galleryShare);
     setGalleryPath(config.remoteGalleryPath);
     setGalleryEnabled(config.galleryEnabled);
@@ -192,6 +195,7 @@ export default function SettingsView({ android, config, onConfigChange }: Props)
     try {
       const next = await api.saveSettings({
         smb,
+        smbStableMode,
         password: password.trim() || undefined,
         galleryShare: galleryShare.trim(),
         remoteGalleryPath: galleryPath.trim(),
@@ -328,6 +332,19 @@ export default function SettingsView({ android, config, onConfigChange }: Props)
       setPlanetInfo(await api.getPlanet(ztMode));
     } catch (cause) {
       setError(String(cause));
+    }
+  };
+
+  const resetSmb = async () => {
+    setSmbResetBusy(true);
+    setError("");
+    setInfo("");
+    try {
+      setInfo(await api.resetSmbConnection());
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setSmbResetBusy(false);
     }
   };
 
@@ -1436,6 +1453,26 @@ export default function SettingsView({ android, config, onConfigChange }: Props)
             используйте IP.
           </div>
         )}
+        <div style={{ marginTop: 12 }}>
+          <Toggle
+            checked={smbStableMode}
+            label="Стабильный режим SMB (как в Проводнике)"
+            onChange={setSmbStableMode}
+          />
+          <div className="hint" style={{ marginTop: 6 }}>
+            Сбрасывает SMB-сессию после больших передач и переподключается после обрыва.
+            Рекомендуется для NAS, который закрывает соединение после копирования больших объёмов.
+          </div>
+          <div className="row" style={{ marginTop: 8 }}>
+            <button
+              className="btn"
+              onClick={() => void resetSmb()}
+              disabled={smbResetBusy}
+            >
+              {smbResetBusy ? "Сброс…" : "Сбросить SMB-соединение"}
+            </button>
+          </div>
+        </div>
         <div className="grid two">
           <div className="field">
             <label>Host / IP <span className="req">*</span></label>

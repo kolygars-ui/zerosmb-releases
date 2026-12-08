@@ -178,7 +178,7 @@ pub async fn run_job(
                     "Синхронизация из NAS в локальную папку на Android пока не поддерживается",
                 ))
             } else {
-                run_android_tree(app, state, uri, &job.remote_path, channel).await
+                run_android_tree(app, state, uri, job, channel).await
             }
         }
     };
@@ -440,13 +440,20 @@ async fn run_local(
         )));
     }
     let cfg = state.config();
+    let mut smb = cfg.smb.clone();
+    if !job.share.trim().is_empty() {
+        smb.share = job.share.trim().to_string();
+        smb.base_path.clear();
+    }
+    let remote_path =
+        crate::commands::normalize_sync_remote_path(&smb.share, &job.remote_path);
     let password = state.password()?;
     let effective =
-        zt_proxy::effective_smb_config(app, &cfg.smb, &cfg.zerotier_network_id).await?;
+        zt_proxy::effective_smb_config(app, &smb, &cfg.zerotier_network_id).await?;
     let client = state.inner.smb.connect(&effective, &password).await?;
-    let base = cfg.smb.normalized_base();
-    let remote_base = join_rel(&base, &job.remote_path);
-    let remote = load_remote_map(state, &client, &base, &job.remote_path).await?;
+    let base = smb.normalized_base();
+    let remote_base = join_rel(&base, &remote_path);
+    let remote = load_remote_map(state, &client, &base, &remote_path).await?;
     let files = collect_local_files(root.clone()).await?;
     let local: HashMap<String, LocalFile> = files
         .into_iter()
@@ -553,7 +560,7 @@ async fn run_local(
     if summary.failed == 0 {
         if let Ok(local_after) = collect_local_files(root.clone()).await {
             if let Ok(remote_after) =
-                load_remote_map(state, &client, &base, &job.remote_path).await
+                load_remote_map(state, &client, &base, &remote_path).await
             {
                 save_sync_state(state, &job.id, &local_after, &remote_after);
             }
@@ -796,20 +803,27 @@ async fn run_android_tree(
     app: &AppHandle,
     state: &AppState,
     tree_uri: &str,
-    remote_path: &str,
+    job: &SyncJob,
     channel: &Channel<SyncProgress>,
 ) -> AppResult<SyncSummary> {
     let cfg = state.config();
+    let mut smb = cfg.smb.clone();
+    if !job.share.trim().is_empty() {
+        smb.share = job.share.trim().to_string();
+        smb.base_path.clear();
+    }
+    let remote_path =
+        crate::commands::normalize_sync_remote_path(&smb.share, &job.remote_path);
     let password = state.password()?;
     let effective =
-        zt_proxy::effective_smb_config(app, &cfg.smb, &cfg.zerotier_network_id).await?;
+        zt_proxy::effective_smb_config(app, &smb, &cfg.zerotier_network_id).await?;
     let client = state.inner.smb.connect(&effective, &password).await?;
-    let base = cfg.smb.normalized_base();
-    let remote_base = join_rel(&base, remote_path);
+    let base = smb.normalized_base();
+    let remote_base = join_rel(&base, &remote_path);
     let mut remote = state
         .inner
         .smb
-        .list_tree(&client, &base, remote_path)
+        .list_tree(&client, &base, &remote_path)
         .await
         .unwrap_or_default();
 

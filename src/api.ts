@@ -51,6 +51,7 @@ export const api = {
       zerotierMode,
     }),
   testCurrentConnection: () => invoke<void>("test_current_connection"),
+  resetSmbConnection: () => invoke<string>("smb_reset"),
   testConnectionSaved: (
     smb: SmbConfig,
     zerotierNetworkId?: string,
@@ -176,6 +177,7 @@ export const api = {
     label?: string;
     localPath?: string;
     androidTreeUri?: string;
+    share?: string;
     remotePath: string;
     mode: SyncMode;
     intervalMinutes: number;
@@ -186,6 +188,7 @@ export const api = {
     label?: string;
     localPath?: string;
     androidTreeUri?: string;
+    share?: string;
     remotePath: string;
     mode: SyncMode;
     intervalMinutes: number;
@@ -193,7 +196,9 @@ export const api = {
   }) => invoke<PublicConfig>("sync_update_job", payload),
   syncRemoveJob: (id: string) =>
     invoke<PublicConfig>("sync_remove_job", { id }),
-  syncListRemoteDirs: () => invoke<string[]>("sync_list_remote_dirs"),
+  listShares: () => invoke<FileEntry[]>("smb_list_shares"),
+  syncListRemoteDirs: (share?: string) =>
+    invoke<string[]>("sync_list_remote_dirs", { share }),
   installSystem: (targetDir: string) =>
     invoke<string>("install", { targetDir }),
   uninstallSystem: (deleteData: boolean) =>

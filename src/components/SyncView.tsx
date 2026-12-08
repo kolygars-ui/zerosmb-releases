@@ -46,6 +46,11 @@ function runLabel(job: SyncJob): string {
 export default function SyncView({ android, config, onConfigChange }: Props) {
   const [label, setLabel] = useState("");
   const [remote, setRemote] = useState("");
+  const [syncShare, setSyncShare] = useState(
+    config.smb.share || config.browseShare || "",
+  );
+  const [shares, setShares] = useState<string[]>([]);
+  const [sharesLoading, setSharesLoading] = useState(false);
   const [localPath, setLocalPath] = useState("");
   const [treeUri, setTreeUri] = useState(config.androidTreeUri ?? "");
   const [treeName, setTreeName] = useState("");
@@ -66,10 +71,26 @@ export default function SyncView({ android, config, onConfigChange }: Props) {
     setTreeUri(config.androidTreeUri ?? "");
   }, [config.androidTreeUri]);
 
-  const loadRemoteDirs = async () => {
+  const loadShares = async () => {
+    setSharesLoading(true);
+    try {
+      const list = await api.listShares();
+      setShares(list.map((entry) => entry.name));
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setSharesLoading(false);
+    }
+  };
+
+  const loadRemoteDirs = async (share = syncShare) => {
+    if (!share.trim()) {
+      setRemoteDirs([]);
+      return;
+    }
     setDirsLoading(true);
     try {
-      setRemoteDirs(await api.syncListRemoteDirs());
+      setRemoteDirs(await api.syncListRemoteDirs(share));
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -78,13 +99,16 @@ export default function SyncView({ android, config, onConfigChange }: Props) {
   };
 
   useEffect(() => {
-    void loadRemoteDirs();
+    void loadShares();
+    if (syncShare.trim()) void loadRemoteDirs(syncShare);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const resetForm = () => {
     setEditingId("");
     setLabel("");
     setRemote("");
+    setSyncShare(config.smb.share || config.browseShare || "");
     setLocalPath("");
     setTreeUri(config.androidTreeUri ?? "");
     setTreeName("");
@@ -119,7 +143,10 @@ export default function SyncView({ android, config, onConfigChange }: Props) {
   const edit = (job: SyncJob) => {
     setEditingId(job.id);
     setLabel(job.label);
+    const share = job.share || config.smb.share || config.browseShare || "";
+    setSyncShare(share);
     setRemote(job.remotePath);
+    void loadRemoteDirs(share);
     setMode(job.mode);
     setIntervalMinutes(job.intervalMinutes);
     setDeleteEnabled(job.deleteEnabled);
@@ -155,6 +182,7 @@ export default function SyncView({ android, config, onConfigChange }: Props) {
         label: label.trim() || undefined,
         localPath: android ? undefined : localPath,
         androidTreeUri: android ? treeUri : undefined,
+        share: syncShare.trim() || undefined,
         remotePath: remote.trim(),
         mode,
         intervalMinutes,
@@ -187,6 +215,7 @@ export default function SyncView({ android, config, onConfigChange }: Props) {
           localPath: job.source.kind === "localPath" ? job.source.value : undefined,
           androidTreeUri:
             job.source.kind === "androidTree" ? job.source.value : undefined,
+          share: job.share,
           remotePath: job.remotePath,
           mode: job.mode,
           intervalMinutes: job.intervalMinutes,
@@ -248,6 +277,42 @@ export default function SyncView({ android, config, onConfigChange }: Props) {
             onChange={(event) => setLabel(event.target.value)}
             placeholder="Например, Фото с телефона"
           />
+        </div>
+        <div className="field" style={{ marginTop: 12 }}>
+          <label>Share</label>
+          <div className="row">
+            <select
+              value={syncShare}
+              onChange={(event) => {
+                const next = event.target.value;
+                setSyncShare(next);
+                setRemote("");
+                void loadRemoteDirs(next);
+              }}
+              style={{ flex: 1, minWidth: 0 }}
+            >
+              <option value="">Выберите SMB Share…</option>
+              {shares.map((share) => (
+                <option key={share} value={share}>
+                  {share}
+                </option>
+              ))}
+              {syncShare && !shares.some((share) => share === syncShare) && (
+                <option value={syncShare}>{syncShare}</option>
+              )}
+            </select>
+            <button
+              className="btn ghost"
+              onClick={() => void loadShares()}
+              disabled={sharesLoading}
+            >
+              {sharesLoading ? "…" : "Обновить"}
+            </button>
+          </div>
+          <span className="hint">
+            В списке ниже показываются папки верхнего уровня выбранного Share. Вложенный
+            путь можно ввести вручную.
+          </span>
         </div>
         <div className="field" style={{ marginTop: 12 }}>
           <label>Папка на NAS</label>
@@ -383,7 +448,9 @@ export default function SyncView({ android, config, onConfigChange }: Props) {
                 {job.source.kind === "androidTree" ? "AND" : "PC"}
               </span>
               <strong>{job.label}</strong>
-              <span className="chip mono">{job.remotePath}</span>
+              <span className="chip mono">
+                {job.share ? `${job.share}/${job.remotePath}` : job.remotePath}
+              </span>
               <button
                 className="btn"
                 onClick={() => void run(job)}

@@ -104,6 +104,8 @@ pub struct SyncJob {
     pub id: String,
     pub label: String,
     pub source: SyncSource,
+    #[serde(default)]
+    pub share: String,
     pub remote_path: String,
     #[serde(default = "default_sync_mode")]
     pub mode: String,
@@ -136,6 +138,10 @@ pub struct AppConfig {
     pub zerotier_mode: String,
     #[serde(default)]
     pub smb: SmbConfig,
+    #[serde(default)]
+    pub browse_share: String,
+    #[serde(default = "default_true")]
+    pub smb_stable_mode: bool,
     #[serde(default)]
     pub sync_jobs: Vec<SyncJob>,
     #[serde(default)]
@@ -313,6 +319,8 @@ impl Default for AppConfig {
             connection_mode: String::new(),
             zerotier_mode: default_zerotier_mode(),
             smb: SmbConfig::default(),
+            browse_share: String::new(),
+            smb_stable_mode: true,
             sync_jobs: Vec::new(),
             gallery_share: String::new(),
             remote_gallery_path: default_gallery_path(),

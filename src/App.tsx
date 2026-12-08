@@ -477,7 +477,7 @@ export default function App() {
         )}
         <div className="sidebar-footer">
           <div className="mono">
-            {config.smb.host}/{config.smb.share}
+            {config.smb.host}/{config.browseShare || config.smb.share}
           </div>
           <div>{config.platform === "android" ? "Android" : config.platform}</div>
           {config.zerotierNetworkId && (
@@ -490,7 +490,7 @@ export default function App() {
         <FolderTree
           currentPath={filesPath}
           refreshToken={refreshToken}
-          share={config.smb.share}
+          share={config.browseShare || config.smb.share}
           showFiles={config.treeShowFiles}
           onOpen={(path) => {
             setTab("files");
@@ -527,7 +527,7 @@ export default function App() {
               android={config.android}
               viewMode={config.fileViewMode}
               onPathChange={setFilesPath}
-              share={config.smb.share}
+              share={config.browseShare || config.smb.share}
               onSelectShare={(share) => void selectShare(share)}
               onClearShare={() => void clearShare()}
               onExternalEdit={(session) => {

@@ -31,7 +31,9 @@ pub struct PublicConfig {
     pub zerotier_network_id: String,
     pub connection_mode: String,
     pub zerotier_mode: String,
+    pub browse_share: String,
     pub smb: SmbConfig,
+    pub smb_stable_mode: bool,
     pub sync_jobs: Vec<SyncJob>,
     pub gallery_share: String,
     pub remote_gallery_path: String,
@@ -107,6 +109,7 @@ pub struct SetupInput {
 #[serde(rename_all = "camelCase")]
 pub struct SettingsInput {
     pub smb: SmbConfig,
+    pub smb_stable_mode: Option<bool>,
     pub password: Option<String>,
     pub gallery_share: Option<String>,
     pub remote_gallery_path: Option<String>,
@@ -288,6 +291,8 @@ fn public_config(state: &AppState) -> PublicConfig {
         zerotier_network_id: cfg.zerotier_network_id,
         connection_mode,
         zerotier_mode,
+        browse_share: cfg.browse_share,
+        smb_stable_mode: cfg.smb_stable_mode,
         smb: cfg.smb,
         sync_jobs: cfg.sync_jobs,
         gallery_share: cfg.gallery_share,
@@ -496,6 +501,13 @@ pub async fn test_current_connection(
 }
 
 #[tauri::command]
+pub async fn smb_reset(state: State<'_, AppState>) -> AppResult<String> {
+    state.inner.smb.reset().await;
+    state.inner.media_smb.reset().await;
+    Ok("SMB-соединение сброшено".to_string())
+}
+
+#[tauri::command]
 pub async fn test_connection_saved(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -673,6 +685,7 @@ pub async fn save_setup(
         cfg.zerotier_mode = cfg.resolved_zerotier_mode().to_string();
     }
     cfg.smb = input.smb;
+    cfg.browse_share = cfg.smb.share.trim().to_string();
     cfg.remote_gallery_path = input
         .remote_gallery_path
         .as_deref()
@@ -770,7 +783,16 @@ pub async fn save_settings(
     }
 
     let mut cfg = state.config();
+    let old_share = cfg.smb.share.trim().to_string();
+    let browse_is_default = cfg.browse_share.trim().is_empty()
+        || cfg.browse_share.trim().eq_ignore_ascii_case(&old_share);
     cfg.smb = input.smb;
+    if browse_is_default {
+        cfg.browse_share = cfg.smb.share.trim().to_string();
+    }
+    if let Some(value) = input.smb_stable_mode {
+        cfg.smb_stable_mode = value;
+    }
     if let Some(share) = input.gallery_share {
         cfg.gallery_share = share
             .trim()
@@ -1036,7 +1058,13 @@ pub(crate) fn resolve_remote_path(
             return Ok((smb, rest.to_string(), Some(gallery.to_string())));
         }
     }
-    resolve_share_path(&cfg.smb, path)
+    let mut smb = cfg.smb.clone();
+    let browse = cfg.browse_share.trim();
+    if !browse.is_empty() {
+        smb.share = browse.to_string();
+        smb.base_path.clear();
+    }
+    resolve_share_path(&smb, path)
 }
 
 fn prefix_share_path(entries: &mut [FileEntry], share: &str) {
@@ -1054,8 +1082,13 @@ pub async fn smb_list(
     let _guard = state.inner.smb_lock.lock().await;
     let full_cfg = state.config();
     let password = state.password()?;
+    let browse_share = if full_cfg.browse_share.trim().is_empty() {
+        full_cfg.smb.share.trim()
+    } else {
+        full_cfg.browse_share.trim()
+    };
     let operation = async {
-        if full_cfg.smb.share.trim().is_empty() && path.trim().is_empty() {
+        if browse_share.is_empty() && path.trim().is_empty() {
             let effective = zt_proxy::effective_smb_config(
                 &app,
                 &full_cfg.smb,
@@ -1098,6 +1131,18 @@ pub async fn smb_list(
 }
 
 #[tauri::command]
+pub async fn smb_list_shares(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<FileEntry>> {
+    let cfg = state.config();
+    let password = state.password()?;
+    let effective =
+        zt_proxy::effective_smb_config(&app, &cfg.smb, &cfg.zerotier_network_id).await?;
+    SmbService::list_shares(&effective, &cfg.smb.normalized_host(), &password).await
+}
+
+#[tauri::command]
 pub async fn select_smb_share(
     state: State<'_, AppState>,
     share: String,
@@ -1108,7 +1153,7 @@ pub async fn select_smb_share(
     }
     let _guard = state.inner.smb_lock.lock().await;
     let mut cfg = state.config();
-    cfg.smb.share = share;
+    cfg.browse_share = share;
     state.set_config(cfg)?;
     state.inner.smb.reset().await;
     state.inner.media_smb.reset().await;
@@ -1119,7 +1164,7 @@ pub async fn select_smb_share(
 pub async fn clear_smb_share(state: State<'_, AppState>) -> AppResult<PublicConfig> {
     let _guard = state.inner.smb_lock.lock().await;
     let mut cfg = state.config();
-    cfg.smb.share.clear();
+    cfg.browse_share.clear();
     state.set_config(cfg)?;
     state.inner.smb.reset().await;
     state.inner.media_smb.reset().await;
@@ -1221,10 +1266,10 @@ pub async fn ensure_gallery_folder(
     let _guard = state.inner.smb_lock.lock().await;
     let cfg = state.config();
     let password = state.password()?;
+    let (smb_cfg, relative, _) = resolve_remote_path(&cfg, &path)?;
     let effective =
-        zt_proxy::effective_smb_config(&app, &cfg.smb, &cfg.zerotier_network_id).await?;
+        zt_proxy::effective_smb_config(&app, &smb_cfg, &cfg.zerotier_network_id).await?;
     let client = state.inner.smb.connect(&effective, &password).await?;
-    let relative = normalize_rel(&path);
     if relative.is_empty() {
         return Err(AppError::msg("Пустой путь галереи"));
     }
@@ -1382,6 +1427,7 @@ pub fn sync_add_job(
     label: Option<String>,
     local_path: Option<String>,
     android_tree_uri: Option<String>,
+    share: Option<String>,
     remote_path: String,
     mode: Option<String>,
     interval_minutes: Option<u32>,
@@ -1391,6 +1437,12 @@ pub fn sync_add_job(
         return Err(AppError::msg("Укажите папку назначения на NAS"));
     }
     let source = sync_source(local_path, android_tree_uri)?;
+    let share = share.unwrap_or_default().trim().to_string();
+    let share = if share.is_empty() {
+        state.config().smb.share.trim().to_string()
+    } else {
+        share
+    };
     let default_label = sync_source_label(&source);
     let job = SyncJob {
         id: uuid::Uuid::new_v4().to_string(),
@@ -1399,7 +1451,8 @@ pub fn sync_add_job(
             .filter(|value| !value.is_empty())
             .unwrap_or(default_label),
         source,
-        remote_path: remote_path.trim().replace('\\', "/"),
+        share: share.clone(),
+        remote_path: normalize_sync_remote_path(&share, &remote_path),
         mode: sync::normalize_mode(mode.as_deref()),
         interval_minutes: interval_minutes.unwrap_or(15).clamp(1, 1440),
         delete_enabled: delete_enabled.unwrap_or(false),
@@ -1418,6 +1471,7 @@ pub fn sync_update_job(
     label: Option<String>,
     local_path: Option<String>,
     android_tree_uri: Option<String>,
+    share: Option<String>,
     remote_path: String,
     mode: Option<String>,
     interval_minutes: Option<u32>,
@@ -1428,6 +1482,12 @@ pub fn sync_update_job(
     }
     let source = sync_source(local_path, android_tree_uri)?;
     let mut cfg = state.config();
+    let share = share.unwrap_or_default().trim().to_string();
+    let share = if share.is_empty() {
+        cfg.smb.share.trim().to_string()
+    } else {
+        share
+    };
     let job = cfg
         .sync_jobs
         .iter_mut()
@@ -1435,6 +1495,7 @@ pub fn sync_update_job(
         .ok_or_else(|| AppError::msg("Задание синхронизации не найдено"))?;
     let previous_source = job.source.clone();
     let previous_remote = job.remote_path.clone();
+    let previous_share = job.share.clone();
     if let Some(label) = label
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -1442,12 +1503,14 @@ pub fn sync_update_job(
         job.label = label;
     }
     job.source = source;
-    job.remote_path = remote_path.trim().replace('\\', "/");
+    job.share = share.clone();
+    job.remote_path = normalize_sync_remote_path(&share, &remote_path);
     job.mode = sync::normalize_mode(mode.as_deref());
     job.interval_minutes = interval_minutes.unwrap_or(job.interval_minutes).clamp(1, 1440);
     job.delete_enabled = delete_enabled.unwrap_or(job.delete_enabled);
-    let source_changed =
-        previous_source != job.source || previous_remote != job.remote_path;
+    let source_changed = previous_source != job.source
+        || previous_remote != job.remote_path
+        || previous_share != job.share;
     state.set_config(cfg)?;
     if source_changed {
         if let Ok(dir) = state.data_dir() {
@@ -1468,6 +1531,23 @@ fn sync_source(
     }
 }
 
+pub(crate) fn normalize_sync_remote_path(share: &str, remote: &str) -> String {
+    let share = share.trim();
+    let mut parts: Vec<&str> = remote
+        .split(['/', '\\'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if !share.is_empty()
+        && parts
+            .first()
+            .is_some_and(|part| part.eq_ignore_ascii_case(share))
+    {
+        parts.remove(0);
+    }
+    parts.join("/")
+}
+
 fn sync_source_label(source: &SyncSource) -> String {
     match source {
         SyncSource::LocalPath(path) => path
@@ -1483,41 +1563,31 @@ fn sync_source_label(source: &SyncSource) -> String {
 pub async fn sync_list_remote_dirs(
     app: AppHandle,
     state: State<'_, AppState>,
+    share: Option<String>,
 ) -> AppResult<Vec<String>> {
     let cfg = state.config();
+    let share = share
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| cfg.smb.share.trim().to_string());
+    if share.is_empty() {
+        return Err(AppError::msg("Выберите Share для синхронизации"));
+    }
+    let mut smb = cfg.smb.clone();
+    smb.share = share;
+    smb.base_path.clear();
     let password = state.password()?;
     let effective =
-        zt_proxy::effective_smb_config(&app, &cfg.smb, &cfg.zerotier_network_id).await?;
+        zt_proxy::effective_smb_config(&app, &smb, &cfg.zerotier_network_id).await?;
     let client = state.inner.smb.connect(&effective, &password).await?;
-    let base = cfg.smb.normalized_base();
-    let mut queue = VecDeque::from([String::new()]);
-    let mut seen = HashSet::new();
-    let mut dirs = Vec::new();
-    while let Some(dir) = queue.pop_front() {
-        let entries = match state.inner.smb.list_dir(&client, &base, &dir).await {
-            Ok(entries) => entries,
-            Err(error) if dir.is_empty() => return Err(error),
-            Err(_) => continue,
-        };
-        for entry in entries {
-            if !entry.is_dir {
-                continue;
-            }
-            let relative = if base.is_empty() {
-                entry.path.clone()
-            } else {
-                entry
-                    .path
-                    .strip_prefix(&format!("{base}/"))
-                    .unwrap_or(&entry.path)
-                    .to_string()
-            };
-            if seen.insert(relative.clone()) {
-                queue.push_back(relative.clone());
-                dirs.push(relative);
-            }
-        }
-    }
+    let entries = state.inner.smb.list_dir(&client, "", "").await?;
+    let mut dirs: Vec<String> = entries
+        .into_iter()
+        .filter(|entry| entry.is_dir)
+        .map(|entry| entry.name)
+        .collect();
     dirs.sort_by_key(|value| value.to_lowercase());
     Ok(dirs)
 }
@@ -1801,6 +1871,7 @@ async fn upload_items(
     let _guard = state.inner.smb_lock.lock().await;
 
     let total = items.len();
+    let total_files = total;
     let _ = on_progress.send(SyncProgress {
         phase: "start".to_string(),
         current: 0,
@@ -1826,22 +1897,29 @@ async fn upload_items(
     let (cfg, dir, _) = resolve_remote_path(&app_cfg, remote_dir)?;
     let effective =
         zt_proxy::effective_smb_config(app, &cfg, &app_cfg.zerotier_network_id).await?;
-    let client = state.inner.smb.connect(&effective, &password).await?;
-    let transfer_ids = state.inner.transfers.begin_many(
-        app,
-        "upload",
-        items
-            .iter()
-            .map(|item| {
-                (
-                    item.remote.clone(),
-                    std::fs::metadata(&item.source)
-                        .map(|meta| meta.len())
-                        .unwrap_or(0),
-                )
-            })
-            .collect(),
-    );
+    let mut client = state.inner.smb.connect(&effective, &password).await?;
+    let upload_files: Vec<(String, u64)> = items
+        .iter()
+        .map(|item| {
+            (
+                item.remote.clone(),
+                std::fs::metadata(&item.source)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0),
+            )
+        })
+        .collect();
+    let grouped = upload_files.len() > 200;
+    let overall_total = upload_files.iter().map(|(_, size)| *size).sum::<u64>();
+    let transfer_ids = if grouped {
+        state.inner.transfers.begin_many(
+            app,
+            "upload",
+            vec![(format!("Загрузка: {} файлов", upload_files.len()), overall_total)],
+        )
+    } else {
+        state.inner.transfers.begin_many(app, "upload", upload_files.clone())
+    };
     let mut result = UploadResult {
         uploaded: 0,
         failed: 0,
@@ -1850,20 +1928,50 @@ async fn upload_items(
     let mut bytes_done = 0u64;
     for (index, item) in items.into_iter().enumerate() {
         let target = join_rel(&dir, &item.remote);
-        let transfer_id = transfer_ids.get(index).cloned().unwrap_or_default();
-        state.inner.transfers.start(app, &transfer_id);
+        let transfer_id = if grouped {
+            transfer_ids.first().cloned().unwrap_or_default()
+        } else {
+            transfer_ids.get(index).cloned().unwrap_or_default()
+        };
+        if !grouped || index == 0 {
+            state.inner.transfers.start(app, &transfer_id);
+        }
         let file_bytes = std::fs::metadata(&item.source)
             .map(|meta| meta.len())
             .unwrap_or(0);
+        let last_progress = std::sync::Mutex::new(std::time::Instant::now());
         let progress = |sent: u64, total: u64| {
-            state
-                .inner
-                .transfers
-                .progress(app, &transfer_id, sent, total);
+            let now = std::time::Instant::now();
+            let emit = sent >= total
+                || last_progress
+                    .lock()
+                    .map(|mut last| {
+                        if now.duration_since(*last) >= std::time::Duration::from_millis(250) {
+                            *last = now;
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(true);
+            if !emit {
+                return;
+            }
+            if grouped {
+                state
+                    .inner
+                    .transfers
+                    .progress(app, &transfer_id, bytes_done + sent, overall_total);
+            } else {
+                state
+                    .inner
+                    .transfers
+                    .progress(app, &transfer_id, sent, total);
+            }
             let _ = on_progress.send(SyncProgress {
                 phase: "upload".to_string(),
                 current: index,
-                total: total as usize,
+                total: total_files,
                 file: item.remote.clone(),
                 bytes: bytes_done + sent,
                 skipped: 0,
@@ -1878,18 +1986,30 @@ async fn upload_items(
             .await
         {
             Ok(_) => {
-                state.inner.transfers.finish(app, &transfer_id, None);
+                if !grouped {
+                    state.inner.transfers.finish(app, &transfer_id, None);
+                }
                 result.uploaded += 1;
                 bytes_done += file_bytes;
             }
             Err(error) => {
                 let message = error.to_string();
-                state
-                    .inner
-                    .transfers
-                    .finish(app, &transfer_id, Some(message.clone()));
+                if !grouped {
+                    state
+                        .inner
+                        .transfers
+                        .finish(app, &transfer_id, Some(message.clone()));
+                }
                 result.failed += 1;
                 result.errors.push(format!("{}: {message}", item.remote));
+                if app_cfg.smb_stable_mode {
+                    state.inner.smb.reset().await;
+                    if let Ok(new_client) =
+                        state.inner.smb.connect(&effective, &password).await
+                    {
+                        client = new_client;
+                    }
+                }
             }
         }
         #[cfg(target_os = "android")]
@@ -1909,6 +2029,16 @@ async fn upload_items(
             false,
         )
         .await;
+    }
+    if grouped {
+        let error = if result.failed > 0 {
+            Some(format!("Ошибок: {}", result.failed))
+        } else {
+            None
+        };
+        if let Some(id) = transfer_ids.first() {
+            state.inner.transfers.finish(app, id, error);
+        }
     }
     state.inner.smb.reset().await;
     let _ = on_progress.send(SyncProgress {
@@ -2098,7 +2228,24 @@ pub async fn download_file(
         .next()
         .unwrap_or_default();
     android_progress::update(&app, "Скачивание файла", &name, 0, 0, false).await;
+    let last_progress = std::sync::Mutex::new(std::time::Instant::now());
     let progress = |sent: u64, total: u64| {
+        let now = std::time::Instant::now();
+        let emit = sent >= total
+            || last_progress
+                .lock()
+                .map(|mut last| {
+                    if now.duration_since(*last) >= std::time::Duration::from_millis(250) {
+                        *last = now;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(true);
+        if !emit {
+            return;
+        }
         state
             .inner
             .transfers
@@ -2120,11 +2267,18 @@ pub async fn download_file(
         .download_file_with_progress(&client, &remote_path, &temp_path, &progress)
         .await
     {
+        state.inner.smb.reset().await;
         state
             .inner
             .transfers
             .finish(&app, &transfer_id, Some(error.to_string()));
         return Err(error);
+    }
+    let downloaded_len = std::fs::metadata(&temp_path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    if downloaded_len >= 64 * 1024 * 1024 {
+        state.inner.smb.reset().await;
     }
     state.inner.transfers.finish(&app, &transfer_id, None);
 
@@ -2394,7 +2548,7 @@ pub async fn download_gallery(
     let (smb_cfg, root, _) = resolve_remote_path(&app_cfg, &remote_path)?;
     let effective =
         zt_proxy::effective_smb_config(&app, &smb_cfg, &app_cfg.zerotier_network_id).await?;
-    let client = state.inner.smb.connect(&effective, &password).await?;
+    let mut client = state.inner.smb.connect(&effective, &password).await?;
     let root_name = remote_file_name(root.rsplit('/').next().unwrap_or("Gallery"));
 
     let mut queue = VecDeque::from([root.clone()]);
@@ -2414,6 +2568,7 @@ pub async fn download_gallery(
             }
             Err(error) => {
                 if dir == root {
+                    state.inner.smb.reset().await;
                     return Err(error);
                 }
             }
@@ -2578,6 +2733,14 @@ pub async fn download_gallery(
             Err(error) => {
                 result.failed += 1;
                 result.errors.push(format!("{relative}: {error}"));
+                if app_cfg.smb_stable_mode {
+                    state.inner.smb.reset().await;
+                    if let Ok(new_client) =
+                        state.inner.smb.connect(&effective, &password).await
+                    {
+                        client = new_client;
+                    }
+                }
             }
         }
         let _ = on_progress.send(SyncProgress {
@@ -2645,6 +2808,7 @@ pub async fn download_gallery(
         failed: result.failed,
         message: None,
     });
+    state.inner.smb.reset().await;
     Ok(result)
 }
 #[tauri::command]

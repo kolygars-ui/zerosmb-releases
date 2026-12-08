@@ -54,6 +54,8 @@ impl AppState {
         let dir = config::config_dir(app)?;
         let cfg = AppConfig::load(&dir);
         let password = config::load_password(&dir, &cfg.smb);
+        self.inner.smb.set_stable(cfg.smb_stable_mode);
+        self.inner.media_smb.set_stable(cfg.smb_stable_mode);
         *self.inner.config.write().unwrap() = cfg;
         *self.inner.password.write().unwrap() = password;
         *self.inner.data_dir.write().unwrap() = Some(dir);
@@ -96,6 +98,8 @@ impl AppState {
 
     pub fn set_config(&self, cfg: AppConfig) -> AppResult<()> {
         cfg.save(&self.data_dir()?)?;
+        self.inner.smb.set_stable(cfg.smb_stable_mode);
+        self.inner.media_smb.set_stable(cfg.smb_stable_mode);
         *self.inner.config.write().unwrap() = cfg;
         Ok(())
     }

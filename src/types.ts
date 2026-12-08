@@ -22,6 +22,7 @@ export interface SyncJob {
   id: string;
   label: string;
   source: SyncSource;
+  share: string;
   remotePath: string;
   mode: SyncMode;
   intervalMinutes: number;
@@ -37,6 +38,8 @@ export interface PublicConfig {
   zerotierNetworkId: string;
   connectionMode: ConnectionMode;
   zerotierMode: ZerotierMode;
+  browseShare: string;
+  smbStableMode: boolean;
   smb: SmbConfig;
   syncJobs: SyncJob[];
   galleryShare: string;
@@ -109,6 +112,7 @@ export interface SetupInput {
 
 export interface SettingsInput {
   smb: SmbConfig;
+  smbStableMode?: boolean;
   password?: string;
   galleryShare?: string;
   remoteGalleryPath?: string;

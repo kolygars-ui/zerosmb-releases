@@ -46,13 +46,20 @@ struct Cached {
 
 pub struct SmbService {
     cached: Mutex<Option<Cached>>,
+    stable: std::sync::atomic::AtomicBool,
 }
 
 impl SmbService {
     pub fn new() -> Self {
         Self {
             cached: Mutex::new(None),
+            stable: std::sync::atomic::AtomicBool::new(true),
         }
+    }
+
+    pub fn set_stable(&self, stable: bool) {
+        self.stable
+            .store(stable, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub async fn reset(&self) {
@@ -83,8 +90,16 @@ impl SmbService {
             }
         }
 
+        let stable = self
+            .stable
+            .load(std::sync::atomic::Ordering::Relaxed);
         let mut client_config = ClientConfig::default();
         client_config.connection.port = Some(cfg.port);
+        if stable {
+            client_config.connection.timeout =
+                Some(std::time::Duration::from_secs(30));
+            client_config.connection.disable_notifications = true;
+        }
         let client = Client::new(client_config);
         let host = cfg.normalized_host();
         let share = UncPath::from_str(&format!(
