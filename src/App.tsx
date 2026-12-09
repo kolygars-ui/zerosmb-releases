@@ -552,13 +552,13 @@ export default function App() {
               refreshToken={refreshToken}
             />
           )}
-          {tab === "sync" && (
+          <div style={{ display: tab === "sync" ? "block" : "none" }}>
             <SyncView
               android={config.android}
               config={config}
               onConfigChange={setConfig}
             />
-          )}
+          </div>
           {tab === "settings" && (
             <SettingsView
               android={config.android}

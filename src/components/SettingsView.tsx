@@ -1479,15 +1479,6 @@ export default function SettingsView({ android, config, onConfigChange }: Props)
             <input value={smb.host} onChange={(e) => updateSmb("host", e.target.value)} />
           </div>
           <div className="field">
-            <label>Share</label>
-            <input
-              value={smb.share}
-              onChange={(e) => updateSmb("share", e.target.value)}
-              placeholder="Оставьте пустым для всех шеров"
-            />
-            <span className="hint">Пусто — показать все доступные шеры.</span>
-          </div>
-          <div className="field">
             <label>Порт <span className="req">*</span></label>
             <input
               type="number"

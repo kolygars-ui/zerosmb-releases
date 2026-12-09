@@ -27,6 +27,14 @@ const MODE_OPTIONS: { value: SyncMode; label: string }[] = [
 
 const INTERVAL_OPTIONS = [1, 5, 15, 30, 60, 180, 360, 720, 1440];
 
+function folderName(path: string): string {
+  return path
+    .split(/[\\/]/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .pop() ?? "";
+}
+
 function modeLabel(mode: SyncMode): string {
   return MODE_OPTIONS.find((option) => option.value === mode)?.label ?? mode;
 }
@@ -121,7 +129,10 @@ export default function SyncView({ android, config, onConfigChange }: Props) {
     setError("");
     try {
       const picked = await api.pickLocalFolder();
-      if (picked) setLocalPath(picked);
+      if (picked) {
+        setLocalPath(picked);
+        if (!remote.trim()) setRemote(folderName(picked));
+      }
     } catch (cause) {
       setError(String(cause));
     }
@@ -132,8 +143,10 @@ export default function SyncView({ android, config, onConfigChange }: Props) {
     try {
       const picked = await api.androidPickTree();
       if (picked) {
+        const name = picked.split(":").pop() ?? "";
         setTreeUri(picked);
-        setTreeName(picked.split(":").pop() ?? "");
+        setTreeName(name);
+        if (!remote.trim()) setRemote(folderName(name));
       }
     } catch (cause) {
       setError(String(cause));
@@ -164,8 +177,10 @@ export default function SyncView({ android, config, onConfigChange }: Props) {
   const save = async () => {
     setError("");
     setInfo("");
-    if (!remote.trim()) {
-      setError("Укажите папку на NAS");
+    const sourceName = android ? folderName(treeName || treeUri) : folderName(localPath);
+    const effectiveRemote = remote.trim() || sourceName;
+    if (!effectiveRemote) {
+      setError("Укажите папку на NAS или выберите исходную папку");
       return;
     }
     if (android && !treeUri) {
@@ -183,7 +198,7 @@ export default function SyncView({ android, config, onConfigChange }: Props) {
         localPath: android ? undefined : localPath,
         androidTreeUri: android ? treeUri : undefined,
         share: syncShare.trim() || undefined,
-        remotePath: remote.trim(),
+        remotePath: effectiveRemote,
         mode,
         intervalMinutes,
         deleteEnabled,
@@ -311,7 +326,8 @@ export default function SyncView({ android, config, onConfigChange }: Props) {
           </div>
           <span className="hint">
             В списке ниже показываются папки верхнего уровня выбранного Share. Вложенный
-            путь можно ввести вручную.
+            путь можно ввести вручную. Если оставить путь пустым, будет создана папка
+            с именем исходной папки, а вложенные папки сохранятся.
           </span>
         </div>
         <div className="field" style={{ marginTop: 12 }}>
